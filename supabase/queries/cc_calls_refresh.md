@@ -157,7 +157,12 @@ on conflict (agent_email, month) do update set worked_days = excluded.worked_day
 ## 5. Calls (`cc_calls`)
 
 Done = EVERY phone call a specialist evaluated, on any agent (no per-agent
-coverage — the distribution changes daily). Specialist list from Supabase:
+coverage — the distribution changes daily). A call counts in the month of
+its COMPLETED date (`date_completed_at`), never `qa_task_updated_at` — the
+updated date also picks up open tasks and old calls edited later. Only
+`stage = 'completed'`: a blank completed date is always archived/new, and a
+few `new` tasks carry a completed date with score 0 while still in progress.
+A task that later leaves `completed` is removed by the cleanup below. Specialist list from Supabase:
 
 ```sql
 select string_agg(distinct quote_literal(split_part(specialist_email,'@',1)), ',') from cc_distribution;
@@ -174,7 +179,7 @@ from (
   select ticket_id, any_value(agent_email) agent_email, evaluator_email, min(date_completed_at) date_completed_at,
          any_value(monitoring_source_adjusted) monitoring_source_adjusted, avg(general_evaluation_score) general_evaluation_score
   from `tabby-dp.customer_happiness_quality_datamarts.qa_crm_qa_tasks`
-  where channel = 'phone' and ticket_id is not null
+  where channel = 'phone' and ticket_id is not null and stage = 'completed'
     and date_completed_at between '<FROM>' and '<TO>'
     and split(lower(evaluator_email),'@')[offset(0)] in (<SPECS>)
   group by ticket_id, evaluator_email)
@@ -195,6 +200,11 @@ on conflict (ticket_id, evaluator_email) do update set agent_email = excluded.ag
   completed_on = excluded.completed_on, monitoring_source = excluded.monitoring_source,
   score = excluded.score, synced_at = now();
 ```
+
+Cleanup — drop calls in the window that are no longer completed. Run the
+BigQuery query again without the stage filter, selecting only the
+`ticket_id|evaluator` pairs where `stage != 'completed'`, and delete those
+pairs from `cc_calls`.
 
 ## 5b. Specialist working hours (`cc_specialist_hours`)
 
