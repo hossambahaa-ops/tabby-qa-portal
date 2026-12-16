@@ -5,7 +5,7 @@ reach BigQuery, so a scheduled Claude routine runs these steps with the
 Google Sheets, Metabase (database_id 1 = tabby-dp) and Supabase connectors.
 
 Tables (all in Supabase `public`): `cc_distribution`, `cc_agents`,
-`cc_agent_weeks`, `cc_calls`. Rules are documented in src/api/ccCalls.js.
+`cc_agent_weeks`, `cc_calls`, `cc_specialist_hours`. Rules are documented in src/api/ccCalls.js.
 
 **Never** read the `RAW IMPORT` tab of the FL distro sheet — it holds IBANs,
 national IDs and phone numbers. Only the tabs named below.
@@ -156,7 +156,8 @@ on conflict (agent_email, month) do update set worked_days = excluded.worked_day
 
 ## 5. Calls (`cc_calls`)
 
-Specialist list from Supabase:
+Done = EVERY phone call a specialist evaluated, on any agent (no per-agent
+coverage — the distribution changes daily). Specialist list from Supabase:
 
 ```sql
 select string_agg(distinct quote_literal(split_part(specialist_email,'@',1)), ',') from cc_distribution;
@@ -166,7 +167,7 @@ BigQuery, with `<SPECS>` = that list. Window: the last 4 days (`<FROM>` =
 today − 3, `<TO>` = today), or the whole previous month on days 1–3:
 
 ```sql
-select count(*) n, string_agg(concat(ticket_id,'|',split(lower(agent_email),'@')[offset(0)],'|',
+select count(*) n, string_agg(concat(ticket_id,'|',lower(trim(agent_email)),'|',
   split(lower(evaluator_email),'@')[offset(0)],'|',cast(date_completed_at as string),'|',
   coalesce(monitoring_source_adjusted,''),'|',coalesce(cast(round(general_evaluation_score) as string),'')), ';') vals
 from (
@@ -179,24 +180,75 @@ from (
   group by ticket_id, evaluator_email)
 ```
 
-Supabase — keeps only calls on Front Line agents (join on email local part,
-trimmed: the CRM has stray leading spaces):
+Supabase:
 
 ```sql
 with parsed as (
-  select f[1] ticket_id, lower(trim(f[2])) agent_loc, lower(trim(f[3])) eval_loc,
-         f[4]::date completed_on, nullif(f[5],'') src, nullif(f[6],'')::numeric score
+  select f[1] ticket_id, f[2] agent_email, f[3] eval_loc, f[4]::date completed_on,
+         nullif(f[5],'') src, nullif(f[6],'')::numeric score
   from (select string_to_array(x,'|') f from unnest(string_to_array($PAYLOAD$<vals>$PAYLOAD$, ';')) x) r
 ), spec as (select distinct specialist_email, split_part(specialist_email,'@',1) loc from cc_distribution)
 insert into public.cc_calls (ticket_id, agent_email, evaluator_email, completed_on, monitoring_source, score)
-select p.ticket_id, a.agent_email, coalesce(s.specialist_email, p.eval_loc), p.completed_on, p.src, p.score
-from parsed p
-join cc_agents a on split_part(a.agent_email,'@',1) = p.agent_loc
-left join spec s on s.loc = p.eval_loc
+select p.ticket_id, p.agent_email, coalesce(s.specialist_email, p.eval_loc), p.completed_on, p.src, p.score
+from parsed p left join spec s on s.loc = p.eval_loc
 on conflict (ticket_id, evaluator_email) do update set agent_email = excluded.agent_email,
   completed_on = excluded.completed_on, monitoring_source = excluded.monitoring_source,
   score = excluded.score, synced_at = now();
 ```
+
+## 5b. Specialist working hours (`cc_specialist_hours`)
+
+Pro-rates each specialist's target. Source: the Calabrio plan,
+`customer_happiness_datamarts.calabrio_helpdesk_status` — one row per planned
+activity block. (`agent_shifts_agg.abs_training_h` is NOT usable: it reads 0
+on days labelled Training.) Calabrio has no future schedule, so this is
+month-to-date.
+
+- working_h = per day, "Floor support" hours minus `max(0, 1 − Break/Lunch
+  hours planned that day)` — a 1-hour daily break. Training, Meeting,
+  Coaching, Written_Ar (chat shifts), leave and technical issues are not
+  working time.
+- reference_h = round(days elapsed × 5/7) × 8 — a full-time month so far.
+
+BigQuery, with `<SPECS>` as in step 5 and `<MONTH>` the month start:
+
+```sql
+with s as (
+  select split(lower(email),'@')[offset(0)] who, date(plan_shift_start) d, calabrio_status st,
+         timestamp_diff(end_time_dubai, start_time_dubai, minute)/60.0 h
+  from `tabby-dp.customer_happiness_datamarts.calabrio_helpdesk_status`
+  where split(lower(email),'@')[offset(0)] in (<SPECS>)
+    and date(plan_shift_start) between '<MONTH>' and least(current_date(), last_day(date '<MONTH>'))
+), day as (
+  select who, d, sum(if(st='Floor support',h,0)) floor_h, sum(if(st in ('Break','Lunch'),h,0)) brk_h from s group by 1,2
+), act as (
+  select who, string_agg(concat(st, '=', cast(round(hh,2) as string)), ',' order by st) acts
+  from (select who, st, sum(h) hh from s group by 1,2) group by 1
+), per as (
+  select who, sum(greatest(floor_h - greatest(0, 1 - brk_h), 0)) sum_w, count(*) days from day group by 1
+), hz as (select max(d) h from s)
+select (select h from hz) horizon,
+  round((date_diff((select h from hz), date '<MONTH>', day) + 1) * 5 / 7) * 8 reference_h,
+  (select string_agg(concat(per.who, ':', cast(round(sum_w,2) as string), ':', cast(days as string), ':', act.acts), ';')
+     from per join act using (who)) vals
+```
+
+Supabase, with `<HORIZON>` and `<REF>` from the result:
+
+```sql
+with raw as (select string_to_array(x, ':') f from unnest(string_to_array($PAYLOAD$<vals>$PAYLOAD$, ';')) x),
+spec as (select distinct specialist_email, split_part(specialist_email,'@',1) loc from cc_distribution)
+insert into public.cc_specialist_hours (specialist_email, month, working_h, reference_h, scheduled_days, activity_h, horizon)
+select s.specialist_email, date '<MONTH>', f[2]::numeric, <REF>, f[3]::int,
+       (select jsonb_object_agg(split_part(a,'=',1), split_part(a,'=',2)::numeric) from unnest(string_to_array(f[4], ',')) a),
+       date '<HORIZON>'
+from raw join spec s on s.loc = f[1]
+on conflict (specialist_email, month) do update set working_h = excluded.working_h, reference_h = excluded.reference_h,
+  scheduled_days = excluded.scheduled_days, activity_h = excluded.activity_h, horizon = excluded.horizon, synced_at = now();
+```
+
+On days 1–3 of a month, run it for the previous month too (with that month's
+last day as the end date).
 
 ## 6. Report
 

@@ -1,18 +1,26 @@
 import { sb } from "../lib/supabase.js";
 
 // ── CC Specialist call monitoring ───────────────────────────────────────
-// Every Front Line agent should get 4 phone evaluations a month — one per
-// Monday-start week — from the CC Specialist assigned to the agent's TL.
-// A week the agent did not log in at all (leave, absence, no-show) drops
-// the target by one. Calls a specialist does on agents that aren't hers
-// are EXTRA: they count for her, but never cover another specialist's
-// target.
+// Each CC Specialist owes 4 phone evaluations per Front Line agent on their
+// TLs per month. The target is then pro-rated by the specialist's own
+// WORKING HOURS:
 //
-// All four tables are refreshed by a routine (BigQuery via Metabase + the
-// two distribution sheets). Pulse cannot reach BigQuery itself.
+//   base   = Σ over their agents of (4 − weeks the agent never logged in),
+//            each agent capped at 4
+//   ratio  = least(1, working_h / reference_h)          (cc_specialist_hours)
+//   target = round(base × ratio)
+//   done   = EVERY phone call the specialist evaluated this month, on any
+//            agent — there is no per-agent coverage, because the
+//            distribution changes daily and can't be tracked.
 //
-// Identity is matched on the email LOCAL PART: specialists and agents are
-// split across @tabby.ai / @tabby.sa between the sheets and the CRM.
+// working_h is planned "Floor support" time minus a 1-hour daily break;
+// training, meetings, coaching, chat shifts, leave and technical issues are
+// not working time. reference_h is a full-time month so far (5 days a week
+// × 8h). Both come from the Calabrio plan, month-to-date.
+//
+// All tables are refreshed by a routine (supabase/queries/cc_calls_refresh.md).
+// Identity is matched on the email LOCAL PART: people are split across
+// @tabby.ai / @tabby.sa between the sheets and the CRM.
 
 export const lp = (e) => String(e || "").split("@")[0].trim().toLowerCase();
 
@@ -37,6 +45,10 @@ export const listCcAgents = ({ token }) =>
 
 export const listCcAgentWeeks = ({ token, month }) =>
   pageAll("cc_agent_weeks", { select: "agent_email,worked_days,horizon,synced_at", filters: `month=eq.${month}&order=agent_email.asc`, token });
+
+// RLS returns only the viewer's own row unless they are a QA Lead or above.
+export const listCcSpecialistHours = ({ token, month }) =>
+  sb.query("cc_specialist_hours", { select: "specialist_email,working_h,reference_h,scheduled_days,activity_h,horizon,synced_at", filters: `month=eq.${month}`, token });
 
 // RLS returns only the viewer's own calls unless they are a QA Lead or above.
 export const listCcCalls = ({ token, from, to }) =>
