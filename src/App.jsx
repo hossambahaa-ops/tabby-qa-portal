@@ -59,6 +59,7 @@ const TrackerPage = lazy(() => import("./pages/TrackerPage.jsx"));
 const NpaWinnersPage = lazy(() => import("./pages/NpaWinnersPage.jsx"));
 const NestingThresholdPage = lazy(() => import("./pages/NestingThresholdPage.jsx"));
 const WfmPage = lazy(() => import("./pages/WfmPage.jsx"));
+const CcCallsPage = lazy(() => import("./pages/CcCallsPage.jsx"));
 
 // Hover-prefetch map. Calling import() warms the chunk cache; the
 // subsequent React.lazy() resolution on click is instant. Keys must
@@ -89,6 +90,7 @@ const PAGE_PREFETCH = {
   tracker:     safePrefetch(() => import("./pages/TrackerPage.jsx")),
   "npa-winners": safePrefetch(() => import("./pages/NpaWinnersPage.jsx")),
   wfm:         safePrefetch(() => import("./pages/WfmPage.jsx")),
+  "cc-calls":  safePrefetch(() => import("./pages/CcCallsPage.jsx")),
 };
 function prefetchPage(key) { try { PAGE_PREFETCH[key]?.(); } catch {} }
 const PlaceholderPage = lazy(() => import("./pages/PlaceholderPage.jsx"));
@@ -110,6 +112,9 @@ const NAV_ITEMS=[
   {key:"profile",label:"QA Profile",icon:icons.profile,section:"Performance",hidden:!canSeeQaProfile()},
   {key:"scores",label:"MTD",icon:icons.scores},
   {key:"csat",label:"CSAT",icon:icons.csat},
+  // CC Calls — open to everyone: a CC Specialist sees only their own agents
+  // (RLS on cc_calls), QA Leads and above see every specialist rolled up.
+  {key:"cc-calls",label:"CC Calls",icon:icons.phone},
   {key:"expertise",label:"Expertise",icon:icons.expertise,minRole:"admin"},
   {key:"npa-winners",label:"NPA Winners",icon:icons.award,minRole:"qa_supervisor"},
   {key:"targets",label:"Targets",icon:icons.targets,minRole:"qa_lead"},
@@ -1015,6 +1020,7 @@ function AppInner(){
       <Route path="/profile" element={canSeeQaProfile()?<QAProfilePage/>:<PlaceholderPage title="QA Profile" icon={icons.profile} description="The QA Profile is temporarily unavailable while its performance scores are being rebuilt."/>}/>
       <Route path="/schedule" element={<SchedulePage/>}/>
       <Route path="/wfm" element={guardRole("super_admin",<WfmPage/>,{title:"WFM Report",icon:icons.attendance})}/>
+      <Route path="/cc-calls" element={<CcCallsPage/>}/>
       <Route path="/escalations" element={<EscalationsPage/>}/>
       <Route path="/tracker" element={hasRole(userRole,"senior_qa")?<TrackerPage/>:<PlaceholderPage title="Tracker" icon={icons.tracker} minRole="senior_qa" userRole={userRole}/>}/>
       <Route path="/quality" element={guardRole("qa_lead",<QualityControlPage/>,{title:"Quality Control",icon:icons.quality})}/>

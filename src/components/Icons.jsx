@@ -48,6 +48,7 @@ export const icons={
   utilization:"M3 12h5l2-4 3 8 3-8 2 4h4",
   // Trophy cup with handles + base (NPA Winners — recognition).
   award:"M7 4h10v4a5 5 0 01-10 0zM7 6H4v1a3 3 0 003 3M17 6h3v1a3 3 0 01-3 3M12 13v4M9 21h6M10 17h4v4h-4z",
+  phone:"M22 16.9v3a2 2 0 01-2.2 2 19.8 19.8 0 01-8.6-3.1 19.5 19.5 0 01-6-6A19.8 19.8 0 012.1 4.2 2 2 0 014.1 2h3a2 2 0 012 1.7c.1.9.4 1.8.7 2.7a2 2 0 01-.5 2.1L8 9.8a16 16 0 006 6l1.3-1.3a2 2 0 012.1-.4c.9.3 1.8.6 2.7.7a2 2 0 011.7 2z",
 };
 export const TabbyLogo = ({size=24, color="#3BFF9D"}) => (
   <svg width={size * 5} height={size} viewBox="0 0 500 100" fill="none">
