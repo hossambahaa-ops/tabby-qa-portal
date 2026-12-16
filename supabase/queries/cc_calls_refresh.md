@@ -1,0 +1,183 @@
+# CC Calls — daily refresh runbook
+
+Feeds the Pulse page `/cc-calls` (src/pages/CcCallsPage.jsx). Pulse cannot
+reach BigQuery, so a scheduled Claude routine runs these steps with the
+Google Sheets, Metabase (database_id 1 = tabby-dp) and Supabase connectors.
+
+Tables (all in Supabase `public`): `cc_distribution`, `cc_agents`,
+`cc_agent_weeks`, `cc_calls`. Rules are documented in src/api/ccCalls.js.
+
+**Never** read the `RAW IMPORT` tab of the FL distro sheet — it holds IBANs,
+national IDs and phone numbers. Only the tabs named below.
+
+Payloads go from BigQuery into Supabase as one compact string per step — that
+is why each BigQuery query below ends in a `string_agg`. Values contain no `'`,
+so they paste into a `$PAYLOAD$...$PAYLOAD$` literal safely.
+
+`MONTH` below = first day of the current month (e.g. `2026-12-01`). On days
+1–3 of a month, also run steps 4–5 for the PREVIOUS month, so late calls and
+the last week's logins land in the month they belong to.
+
+---
+
+## 1. Specialist ↔ TL (`cc_distribution`)
+
+Sheet `1nlJdSk4Janl5w6o7xoghPCxniBxIs4hiE0RJ2LLWS5o` ("CC Specialists
+Distribution & Capacity"), tabs `KSA Distribution – New` and
+`EGY Distribution – New`, range `A12:F80`. Columns: Group #, CC Specialist
+(email), Specialist role, TL name, TL email, LOB.
+
+Keep only rows with **LOB = `FL`** and both emails present. Upsert:
+
+```sql
+insert into public.cc_distribution (tl_email, specialist_email, specialist_role, tl_name, country)
+values ('<tl_email>','<specialist_email>','<role>','<tl name>','KSA'|'EGY'), ...
+on conflict (tl_email) do update set specialist_email = excluded.specialist_email,
+  specialist_role = excluded.specialist_role, tl_name = excluded.tl_name,
+  country = excluded.country, synced_at = now();
+delete from public.cc_distribution where synced_at < now() - interval '1 hour';
+```
+
+If either tab returns zero FL rows, STOP — do not run the delete.
+
+## 2. KSA agents (`cc_agents`, source `distro_sheet`)
+
+Sheet `1gC-CrpJbasoCgCbB2vsFTuVoqpeIiqqnl4u6EZ5P17U` ("FL Updated Distro"),
+tab `All FL KSA`, range `A2:B1000`. Column A = agent email, B = direct TL.
+Skip blank rows. Upsert with `country='KSA', source='distro_sheet'`, same
+`on conflict (agent_email) do update … synced_at = now()` pattern, then:
+
+```sql
+delete from public.cc_agents where source = 'distro_sheet' and synced_at < now() - interval '1 hour';
+```
+
+If the tab returns fewer than 100 agents, STOP — do not run the delete.
+
+## 3. Egypt agents (`cc_agents`, source `wfm`)
+
+Egypt has no agent sheet. Take each agent's most recent TL from the WFM table,
+for the EGY FL TLs in `cc_distribution`. Get the TL list first:
+
+```sql
+select string_agg(quote_literal(split_part(tl_email,'@',1)), ',') from cc_distribution where country = 'EGY';
+```
+
+BigQuery (Metabase db 1), with `<EGY_TLS>` = that list:
+
+```sql
+select count(*) n, string_agg(concat(email, ':', tl), ';' order by tl, email) vals from (
+  select lower(email) email, lower(team_lead) tl,
+         row_number() over (partition by lower(email) order by plan_shift_start desc) rn
+  from `tabby-dp.customer_happiness_datamarts.agent_shifts_agg`
+  where date(plan_shift_start) between date_sub(current_date(), interval 45 day) and current_date()
+    and team_lead is not null)
+where rn = 1 and split(tl,'@')[offset(0)] in (<EGY_TLS>)
+```
+
+Supabase:
+
+```sql
+insert into public.cc_agents (agent_email, tl_email, country, source)
+select split_part(x,':',1), split_part(x,':',2), 'EGY', 'wfm'
+from unnest(string_to_array($PAYLOAD$<vals>$PAYLOAD$, ';')) x
+on conflict (agent_email) do update set tl_email = excluded.tl_email, country = excluded.country,
+  source = excluded.source, synced_at = now();
+delete from public.cc_agents where source = 'wfm' and synced_at < now() - interval '1 hour';
+```
+
+If n < 100, STOP — do not run the delete.
+
+## 4. Weeks worked (`cc_agent_weeks`)
+
+Agent list from Supabase:
+
+```sql
+select string_agg(quote_literal(agent_email), ',') from cc_agents;
+```
+
+BigQuery, with `<AGENTS>` = that list and `<MONTH>` the month start:
+
+```sql
+with agents as (select a agent_email from unnest([<AGENTS>]) a),
+bounds as (select date '<MONTH>' m0, last_day(date '<MONTH>') m1, date_trunc(date '<MONTH>', isoweek) w0),
+horizon as (select max(date(plan_shift_start)) h from `tabby-dp.customer_happiness_datamarts.agent_shifts_agg`
+            where fact_start_time is not null and date(plan_shift_start) <= current_date()),
+weeks as (select w, row_number() over (order by w) i from bounds, unnest(generate_date_array(w0, m1, interval 7 day)) w),
+worked as (
+  select split(lower(s.email),'@')[offset(0)] loc, date(s.plan_shift_start) d
+  from `tabby-dp.customer_happiness_datamarts.agent_shifts_agg` s, bounds b
+  where date(s.plan_shift_start) between b.m0 and b.m1 and s.fact_start_time is not null
+  group by 1,2),
+grid as (
+  select a.agent_email, w.i, count(k.d) n
+  from agents a cross join weeks w cross join bounds b
+  left join worked k on k.loc = split(a.agent_email,'@')[offset(0)]
+       and k.d between greatest(w.w, b.m0) and least(date_add(w.w, interval 6 day), b.m1)
+  group by 1,2),
+per as (select agent_email, array_to_string(array_agg(cast(n as string) order by i), ',') arr from grid group by 1)
+select count(*) agents, (select h from horizon) horizon,
+  string_agg(concat(agent_email, ':', arr), ';' order by agent_email) vals
+from per
+```
+
+A "worked" day = the agent actually logged in (`fact_start_time` not null).
+Leave, absence and no-show days carry a WFM row but no login — on purpose.
+
+Supabase, with `<HORIZON>` = the returned horizon date:
+
+```sql
+insert into public.cc_agent_weeks (agent_email, month, worked_days, horizon)
+select split_part(x,':',1), date '<MONTH>', string_to_array(split_part(x,':',2), ',')::int[], date '<HORIZON>'
+from unnest(string_to_array($PAYLOAD$<vals>$PAYLOAD$, ';')) x
+on conflict (agent_email, month) do update set worked_days = excluded.worked_days,
+  horizon = excluded.horizon, synced_at = now();
+```
+
+## 5. Calls (`cc_calls`)
+
+Specialist list from Supabase:
+
+```sql
+select string_agg(distinct quote_literal(split_part(specialist_email,'@',1)), ',') from cc_distribution;
+```
+
+BigQuery, with `<SPECS>` = that list. Window: the last 4 days (`<FROM>` =
+today − 3, `<TO>` = today), or the whole previous month on days 1–3:
+
+```sql
+select count(*) n, string_agg(concat(ticket_id,'|',split(lower(agent_email),'@')[offset(0)],'|',
+  split(lower(evaluator_email),'@')[offset(0)],'|',cast(date_completed_at as string),'|',
+  coalesce(monitoring_source_adjusted,''),'|',coalesce(cast(round(general_evaluation_score) as string),'')), ';') vals
+from (
+  select ticket_id, any_value(agent_email) agent_email, evaluator_email, min(date_completed_at) date_completed_at,
+         any_value(monitoring_source_adjusted) monitoring_source_adjusted, avg(general_evaluation_score) general_evaluation_score
+  from `tabby-dp.customer_happiness_quality_datamarts.qa_crm_qa_tasks`
+  where channel = 'phone' and ticket_id is not null
+    and date_completed_at between '<FROM>' and '<TO>'
+    and split(lower(evaluator_email),'@')[offset(0)] in (<SPECS>)
+  group by ticket_id, evaluator_email)
+```
+
+Supabase — keeps only calls on Front Line agents (join on email local part,
+trimmed: the CRM has stray leading spaces):
+
+```sql
+with parsed as (
+  select f[1] ticket_id, lower(trim(f[2])) agent_loc, lower(trim(f[3])) eval_loc,
+         f[4]::date completed_on, nullif(f[5],'') src, nullif(f[6],'')::numeric score
+  from (select string_to_array(x,'|') f from unnest(string_to_array($PAYLOAD$<vals>$PAYLOAD$, ';')) x) r
+), spec as (select distinct specialist_email, split_part(specialist_email,'@',1) loc from cc_distribution)
+insert into public.cc_calls (ticket_id, agent_email, evaluator_email, completed_on, monitoring_source, score)
+select p.ticket_id, a.agent_email, coalesce(s.specialist_email, p.eval_loc), p.completed_on, p.src, p.score
+from parsed p
+join cc_agents a on split_part(a.agent_email,'@',1) = p.agent_loc
+left join spec s on s.loc = p.eval_loc
+on conflict (ticket_id, evaluator_email) do update set agent_email = excluded.agent_email,
+  completed_on = excluded.completed_on, monitoring_source = excluded.monitoring_source,
+  score = excluded.score, synced_at = now();
+```
+
+## 6. Report
+
+One line: rows upserted per table, the WFM horizon date, and anything that
+made a step STOP.
