@@ -112,9 +112,10 @@ const NAV_ITEMS=[
   {key:"profile",label:"QA Profile",icon:icons.profile,section:"Performance",hidden:!canSeeQaProfile()},
   {key:"scores",label:"MTD",icon:icons.scores},
   {key:"csat",label:"CSAT",icon:icons.csat},
-  // CC Calls — open to everyone: a CC Specialist sees only their own agents
-  // (RLS on cc_calls), QA Leads and above see every specialist rolled up.
-  {key:"cc-calls",label:"CC Calls",icon:icons.phone},
+  // CC Calls — hidden (super_admin only) until Hossam signs it off. Built
+  // for everyone: a CC Specialist sees only their own agents (RLS on
+  // cc_calls), QA Leads and above see every specialist rolled up.
+  {key:"cc-calls",label:"CC Calls",icon:icons.phone,minRole:"super_admin"},
   {key:"expertise",label:"Expertise",icon:icons.expertise,minRole:"admin"},
   {key:"npa-winners",label:"NPA Winners",icon:icons.award,minRole:"qa_supervisor"},
   {key:"targets",label:"Targets",icon:icons.targets,minRole:"qa_lead"},
@@ -1020,7 +1021,7 @@ function AppInner(){
       <Route path="/profile" element={canSeeQaProfile()?<QAProfilePage/>:<PlaceholderPage title="QA Profile" icon={icons.profile} description="The QA Profile is temporarily unavailable while its performance scores are being rebuilt."/>}/>
       <Route path="/schedule" element={<SchedulePage/>}/>
       <Route path="/wfm" element={guardRole("super_admin",<WfmPage/>,{title:"WFM Report",icon:icons.attendance})}/>
-      <Route path="/cc-calls" element={<CcCallsPage/>}/>
+      <Route path="/cc-calls" element={guardRole("super_admin",<CcCallsPage/>,{title:"CC Calls",icon:icons.phone})}/>
       <Route path="/escalations" element={<EscalationsPage/>}/>
       <Route path="/tracker" element={hasRole(userRole,"senior_qa")?<TrackerPage/>:<PlaceholderPage title="Tracker" icon={icons.tracker} minRole="senior_qa" userRole={userRole}/>}/>
       <Route path="/quality" element={guardRole("qa_lead",<QualityControlPage/>,{title:"Quality Control",icon:icons.quality})}/>

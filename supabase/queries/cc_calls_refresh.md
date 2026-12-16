@@ -38,6 +38,10 @@ on conflict (tl_email) do update set specialist_email = excluded.specialist_emai
 delete from public.cc_distribution where synced_at < now() - interval '1 hour';
 ```
 
+Never set or reset the `excluded` column — it marks TLs taken off a
+specialist's list in Pulse (e.g. faris.alfahad off hossam.bahaa) and must
+survive the refresh.
+
 If either tab returns zero FL rows, STOP — do not run the delete.
 
 ## 2. KSA agents (`cc_agents`, source `distro_sheet`)

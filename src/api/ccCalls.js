@@ -27,8 +27,10 @@ async function pageAll(table, { select, filters, token }) {
   return out;
 }
 
+// `excluded` TLs were taken off a specialist's list in Pulse while the sheet
+// still shows them; their agents drop out of every target.
 export const listCcDistribution = ({ token }) =>
-  sb.query("cc_distribution", { select: "tl_email,tl_name,specialist_email,specialist_role,country,synced_at", token });
+  sb.query("cc_distribution", { select: "tl_email,tl_name,specialist_email,specialist_role,country,synced_at", filters: "excluded=eq.false", token });
 
 export const listCcAgents = ({ token }) =>
   pageAll("cc_agents", { select: "agent_email,tl_email,country,source", filters: "order=agent_email.asc", token });
