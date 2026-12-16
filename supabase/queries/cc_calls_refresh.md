@@ -53,10 +53,16 @@ delete from public.cc_agents where source = 'distro_sheet' and synced_at < now()
 
 If the tab returns fewer than 100 agents, STOP — do not run the delete.
 
-## 3. Egypt agents (`cc_agents`, source `wfm`)
+## 3. Egypt agents (`cc_agents`, source `crm`)
 
-Egypt has no agent sheet. Take each agent's most recent TL from the WFM table,
-for the EGY FL TLs in `cc_distribution`. Get the TL list first:
+Egypt agent→TL comes from the **CRM**, which is accurate for Egypt (Hossam,
+2026-12-16). There is no Egypt agent sheet — the "Operations – EGY only" tab
+of the FL distro is actually KSA agents, so never use it. The CRM table keeps
+leavers under their old TL, so an agent only counts if they logged in at least
+once in the last 30 days. Do NOT use `dm_agents_list` to judge who is active:
+it is an HR sheet import and marked two working agents as gone.
+
+Get the EGY FL TL list first:
 
 ```sql
 select string_agg(quote_literal(split_part(tl_email,'@',1)), ',') from cc_distribution where country = 'EGY';
@@ -65,24 +71,35 @@ select string_agg(quote_literal(split_part(tl_email,'@',1)), ',') from cc_distri
 BigQuery (Metabase db 1), with `<EGY_TLS>` = that list:
 
 ```sql
-select count(*) n, string_agg(concat(email, ':', tl), ';' order by tl, email) vals from (
-  select lower(email) email, lower(team_lead) tl,
-         row_number() over (partition by lower(email) order by plan_shift_start desc) rn
+with crm as (
+  select lower(trim(agent_email)) agent, lower(latest_team_lead_email) tl
+  from `tabby-dp.customer_happiness_datamarts.helpdesk_latest_agent_team_lead_om`
+  where split(lower(latest_team_lead_email),'@')[offset(0)] in (<EGY_TLS>)
+), logins as (
+  select split(lower(email),'@')[offset(0)] loc
   from `tabby-dp.customer_happiness_datamarts.agent_shifts_agg`
-  where date(plan_shift_start) between date_sub(current_date(), interval 45 day) and current_date()
-    and team_lead is not null)
-where rn = 1 and split(tl,'@')[offset(0)] in (<EGY_TLS>)
+  where fact_start_time is not null and date(plan_shift_start) >= date_sub(current_date(), interval 30 day)
+  group by 1
+), active as (
+  select c.agent, c.tl,
+         row_number() over (partition by split(c.agent,'@')[offset(0)] order by if(c.agent like '%@tabby.ai', 0, 1)) rk
+  from crm c join logins l on l.loc = split(c.agent,'@')[offset(0)]
+)
+select count(*) n, string_agg(concat(agent, ':', tl), ';' order by tl, agent) vals from active where rk = 1
 ```
+
+(The `rk` dedupe drops stray `@tabby.sa` copies of `@tabby.ai` agents — two
+rows with the same local part would double-count calls.)
 
 Supabase:
 
 ```sql
 insert into public.cc_agents (agent_email, tl_email, country, source)
-select split_part(x,':',1), split_part(x,':',2), 'EGY', 'wfm'
+select split_part(x,':',1), split_part(x,':',2), 'EGY', 'crm'
 from unnest(string_to_array($PAYLOAD$<vals>$PAYLOAD$, ';')) x
 on conflict (agent_email) do update set tl_email = excluded.tl_email, country = excluded.country,
   source = excluded.source, synced_at = now();
-delete from public.cc_agents where source = 'wfm' and synced_at < now() - interval '1 hour';
+delete from public.cc_agents where country = 'EGY' and synced_at < now() - interval '1 hour';
 ```
 
 If n < 100, STOP — do not run the delete.
