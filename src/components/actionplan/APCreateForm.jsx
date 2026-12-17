@@ -41,6 +41,18 @@ export default function APCreateForm({
   nameFromEmail,
   parseRaw,
 }) {
+  // Every duration change goes through here so the per-period target boxes
+  // always match it. Plan type and follow-up mode each have their own valid
+  // durations (weekly: 4 / 4-6-8 weeks, monthly: 1-4 months); setting one the
+  // dropdown doesn't offer made the select SHOW "1 month" while the form held
+  // 8 — so a 1-month PIP demanded 8 months of targets and saved 8 periods.
+  const applyDuration = (d) => {
+    setPlanDuration(d);
+    setPlanTargets(prev => prev.map(t => ({ ...t, weekly_targets: Array(d).fill("") })));
+    setCustomMetrics(prev => prev.map(c => ({ ...c, targets: Array(d).fill("") })));
+  };
+  const defaultDuration = (type, mode) => (mode === "monthly" ? 1 : type === "pip" ? 8 : 4);
+
   return (
     <div>
       <div className="card" style={{ marginBottom: 16 }}>
@@ -69,22 +81,17 @@ export default function APCreateForm({
           <div className="form-group">
             <label className="form-label">Plan type</label>
             <div style={{ display: "flex", gap: 8 }}>
-              <button onClick={() => { setPlanType("ap"); setPlanDuration(4); }} className={`btn ${planType === "ap" ? "btn-primary" : "btn-outline"}`} style={planType === "ap" ? { background: "var(--amber)" } : {}}>
+              <button onClick={() => { setPlanType("ap"); applyDuration(defaultDuration("ap", followUpMode)); }} className={`btn ${planType === "ap" ? "btn-primary" : "btn-outline"}`} style={planType === "ap" ? { background: "var(--amber)" } : {}}>
                 📋 Action Plan
               </button>
-              <button onClick={() => { setPlanType("pip"); setPlanDuration(8); }} className={`btn ${planType === "pip" ? "btn-primary" : "btn-outline"}`} style={planType === "pip" ? { background: "var(--red)", color: "#fff" } : {}}>
+              <button onClick={() => { setPlanType("pip"); applyDuration(defaultDuration("pip", followUpMode)); }} className={`btn ${planType === "pip" ? "btn-primary" : "btn-outline"}`} style={planType === "pip" ? { background: "var(--red)", color: "#fff" } : {}}>
                 ⚠️ PIP
               </button>
             </div>
           </div>
           <div className="form-group">
             <label className="form-label">Duration</label>
-            <select className="select form-input" value={planDuration} onChange={e => {
-              const d = Number(e.target.value);
-              setPlanDuration(d);
-              setPlanTargets(prev => prev.map(t => ({ ...t, weekly_targets: Array(d).fill("") })));
-              setCustomMetrics(prev => prev.map(c => ({ ...c, targets: Array(d).fill("") })));
-            }}>
+            <select className="select form-input" value={planDuration} onChange={e => applyDuration(Number(e.target.value))}>
               {followUpMode === "weekly" ? (
                 planType === "ap" ? <option value={4}>4 weeks</option> : <>
                   <option value={4}>4 weeks</option>
@@ -104,10 +111,10 @@ export default function APCreateForm({
           <div className="form-group">
             <label className="form-label">Follow-up frequency</label>
             <div style={{ display: "flex", gap: 8 }}>
-              <button onClick={() => { setFollowUpMode("weekly"); setPlanDuration(4); setPlanTargets(prev => prev.map(t => ({ ...t, weekly_targets: Array(4).fill("") }))); setCustomMetrics(prev => prev.map(c => ({ ...c, targets: Array(4).fill("") }))); }} className={`btn ${followUpMode === "weekly" ? "btn-primary" : "btn-outline"}`} style={{ fontSize: 13 }}>
+              <button onClick={() => { setFollowUpMode("weekly"); applyDuration(defaultDuration(planType, "weekly")); }} className={`btn ${followUpMode === "weekly" ? "btn-primary" : "btn-outline"}`} style={{ fontSize: 13 }}>
                 📅 Weekly
               </button>
-              <button onClick={() => { setFollowUpMode("monthly"); setPlanDuration(1); setPlanTargets(prev => prev.map(t => ({ ...t, weekly_targets: Array(1).fill("") }))); setCustomMetrics(prev => prev.map(c => ({ ...c, targets: Array(1).fill("") }))); }} className={`btn ${followUpMode === "monthly" ? "btn-primary" : "btn-outline"}`} style={{ fontSize: 13 }}>
+              <button onClick={() => { setFollowUpMode("monthly"); applyDuration(defaultDuration(planType, "monthly")); }} className={`btn ${followUpMode === "monthly" ? "btn-primary" : "btn-outline"}`} style={{ fontSize: 13 }}>
                 📆 Monthly
               </button>
             </div>

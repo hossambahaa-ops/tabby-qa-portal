@@ -342,6 +342,11 @@ function ActionPlanPage() {
     // Validate custom metrics
     const invalidCustom = customMetrics.some(c => !c.name.trim() || c.targets.some(t => t === "" || t === null || t === undefined));
     if (invalidCustom) { globalToast("error", "Fill in name and all targets for each custom metric"); return; }
+    // Last line of defence for the duration/period mismatch: the plan must
+    // carry exactly one target per period it will create.
+    const periodsOk = [...planTargets.map(t => t.weekly_targets), ...customMetrics.map(c => c.targets)].every(a => a.length === planDuration);
+    const durationOk = followUpMode === "monthly" ? planDuration >= 1 && planDuration <= 4 : [4, 6, 8].includes(planDuration);
+    if (!periodsOk || !durationOk) { globalToast("error", "Pick the duration again — it doesn't match the follow-up frequency"); return; }
 
     // A QA can have multiple INDEPENDENT plans at once (e.g. a CSAT PIP and a
     // separate Calibration PIP) — each is its own record, not linked to the
@@ -422,7 +427,7 @@ function ActionPlanPage() {
       }
 
       globalToast("success", `${planType.toUpperCase()} created for ${nameFromEmail(selQaEmail)}`);
-      logActivity(token, profile?.email, `${planType}_created`, "action_plans", null, `QA: ${selQaEmail}, Duration: ${planDuration} weeks`);
+      logActivity(token, profile?.email, `${planType}_created`, "action_plans", null, `QA: ${selQaEmail}, Duration: ${planDuration} ${followUpMode === "monthly" ? "months" : "weeks"}`);
       setShowCreateForm(false);
       setTab("active");
       // Reload to get new plan with ID
